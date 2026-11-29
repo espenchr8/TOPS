@@ -52,7 +52,7 @@ DISTURBANCE = "wind_variation"
 LOAD_NAME = "L5240-1"           # load_step
 LOAD_STEP_MW = 1000.0
 
-HVDC_EVENT_LINK = "NO_2-DE"     # hvdc_reduction #Ved HVDC-reduksjon: importen på NO_2-DE settes fra 900 til 0 MW.
+HVDC_EVENT_LINK = "NO_2-DE"     # hvdc_reduction #Ved HVDC-reduksjon: importen på NO_2-DE settes fra 1372 MW til 0 MW.
 HVDC_EVENT_NEW_MW = 0.0
 
 # wind_variation: net-load increase = reduction of wind power. Shared between
