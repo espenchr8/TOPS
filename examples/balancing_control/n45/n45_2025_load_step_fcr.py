@@ -6,7 +6,7 @@ import numpy as np
 
 import tops.dynamic as dps
 import tops.solvers as dps_sol
-from tops.ps_models import n45_2025 as model_data
+from tops.ps_models import n45_2025_balanced as model_data
 
 
 # =============================================================================
