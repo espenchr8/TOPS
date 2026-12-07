@@ -657,18 +657,18 @@ def plot_case_comparison(results_0, results_1, label_1):
     fcr_0 = results_0["total_governor_response"] - results_0["afrr_to_generators"]
     fcr_1 = results_1["total_governor_response"] - results_1["afrr_to_generators"]
 
-    fig, (ax_f, ax_p) = plt.subplots(2, 1, sharex=True, figsize=(12, 8), gridspec_kw={"hspace": 0.12})
-    fig.suptitle(f"Case 0 and case 1 – Nordic 45 (2025)\n{results_0['event_text']}")
+    fig, (ax_f, ax_p) = plt.subplots(2, 1, sharex=True, figsize=(8, 6), gridspec_kw={"hspace": 0.12})
+    #fig.suptitle(f"Case 0 and case 1 – Nordic 45 (2025)\n{results_0['event_text']}")
 
     # Frequency
-    ax_f.plot(t, results_0["coi_frequency"], color="tab:red", lw=1.8, label="Case 0: FCR only")
-    ax_f.plot(t, results_1["coi_frequency"], color="tab:blue", lw=1.8, label=f"Case 1: FCR + aFRR ({label_1})")
+    ax_f.plot(t, results_0["coi_frequency"], color="tab:red", lw=1.8, label="Case 0: FCR")
+    ax_f.plot(t, results_1["coi_frequency"], color="tab:blue", lw=1.8, label=f"Case 1: FCR + aFRR")
     ax_f.axhline(f_n, color="black", lw=1)
     ax_f.axhline(f_n - 0.1, color="gray", ls="--", lw=1)
     ax_f.text(t[-1], f_n - 0.1, " 49.9 Hz", va="center", ha="left", color="gray")
     ax_f.set_ylabel("Frequency, COI (Hz)")
     ax_f.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
-    ax_f.legend(loc="lower left")
+    ax_f.legend(loc="lower left", ncol=2, bbox_to_anchor=(0.0, 0.07))
 
     # Power: who covers the disturbance
     ax_p.plot(t, results_0["disturbance_mw"], color="gray", ls="--", lw=1, label="Disturbance")
@@ -681,7 +681,7 @@ def plot_case_comparison(results_0, results_1, label_1):
     ax_p.axhline(0.0, color="gray", lw=0.8)
     ax_p.set_ylabel("Power (MW)")
     ax_p.set_xlabel("Time (s)")
-    ax_p.legend(loc="upper left", ncol=2)
+    ax_p.legend(loc="center right", ncol=2)
 
     for ax in (ax_f, ax_p):
         ax.axvline(EVENT_TIME, color="black", ls=":", lw=1)
@@ -693,7 +693,8 @@ def plot_case_comparison(results_0, results_1, label_1):
         ax_f.text(EVENT_TIME + WIND_RAMP_S, 1.02, "End of ramp", transform=ax_f.get_xaxis_transform(),
                   ha="center", va="bottom", color="tab:purple")
     fig.align_ylabels((ax_f, ax_p))
-    fig.subplots_adjust(left=0.08, right=0.93, top=0.88, bottom=0.08)
+    fig.subplots_adjust(left=0.10, right=0.90, top=0.93, bottom=0.10)
+    fig.savefig("case_comparison.pdf", bbox_inches="tight")
 
 
 # =============================================================================
