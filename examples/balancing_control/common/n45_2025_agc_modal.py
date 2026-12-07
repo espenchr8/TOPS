@@ -89,12 +89,12 @@ if __name__ == '__main__':
         )
 
     # =========================================================================
-    # PLOT 1: EIGENVALUES (two zoomed views)
+    # PLOT 1: EIGENVALUES
     # =========================================================================
 
-    # Left:  electromechanical modes (0.1-2 Hz), with 5 % and 10 % damping lines.
-    # Right: slow modes near the origin (governors/FCR and the AGC mode).
-    # Frequency is shown in Hz (imaginary part / 2 pi), upper half only.
+    # Electromechanical modes (0.1-2 Hz) with 5 % and 10 % damping lines.
+    # With AGC on, a second panel shows the slow modes near the origin
+    # (governors/FCR and the AGC mode). Frequency in Hz, upper half only.
     f_hz = eigs.imag / (2 * np.pi)
     upper = f_hz >= 0
     title = (
@@ -102,7 +102,17 @@ if __name__ == '__main__':
         if sim.AGC_ENABLED else "AGC off (FCR only)"
     )
 
-    fig, (ax_em, ax_slow) = plt.subplots(1, 2, figsize=(13, 5.5))
+    # Slowest real mode apart from the AGC mode and the zero eigenvalues = FCR mode
+    other = np.where((np.abs(eigs.imag) < 1e-6) & (eigs.real < -1e-3))[0]
+    if sim.AGC_ENABLED:
+        other = other[other != k]
+    k_fcr = other[np.argmax(eigs.real[other])]
+    print(f"Slowest governor mode (FCR): tau = {-1 / eigs[k_fcr].real:.0f} s")
+
+    if sim.AGC_ENABLED:
+        fig, (ax_em, ax_slow) = plt.subplots(1, 2, figsize=(13, 5.5))
+    else:
+        fig, ax_em = plt.subplots(figsize=(7.5, 5.5))
     # Re > 1e-3 ignores the rotor-angle reference mode, which is zero in theory
     # but can come out slightly positive (~3e-4) in the numerical linearization.
     fig.suptitle(f"Eigenvalues of N45 – {title}\n"
@@ -113,11 +123,14 @@ if __name__ == '__main__':
     for zeta, ls in ((0.05, "--"), (0.10, ":")):
         sigma = -zeta * 2 * np.pi * f_line / np.sqrt(1 - zeta**2)
         ax_em.plot(sigma, f_line, color="gray", ls=ls, lw=1, label=f"{zeta:.0%} damping")
+    # Mark the three least damped EM modes (as in the table). Labels to the left
+    # of the points, the lowest shifted down so that they do not overlap.
     em = np.where((freq > 0.1) & (freq < 2.0))[0]
-    for i in em[np.argsort(damp[em])][:2]:   # mark the two least damped EM modes
-        ax_em.annotate(f"{freq[i]:.2f} Hz, {100 * damp[i]:.1f} %", (eigs[i].real, f_hz[i]),
-                       xytext=(10, -4), textcoords="offset points", color="tab:red")
+    for n, i in enumerate(em[np.argsort(damp[em])][:3]):
         ax_em.plot(eigs[i].real, f_hz[i], "o", mfc="none", mec="tab:red", ms=10)
+        ax_em.annotate(f"{freq[i]:.2f} Hz, {100 * damp[i]:.1f} %", (eigs[i].real, f_hz[i]),
+                       xytext=(-12, (-14, 0, 0)[n]), textcoords="offset points",
+                       ha="right", va="center", color="tab:red")
     ax_em.axvline(0, color="black", lw=0.8)
     ax_em.set_xlim(-2.5, 0.2)
     ax_em.set_ylim(0.1, 2.0)
@@ -127,31 +140,25 @@ if __name__ == '__main__':
     ax_em.legend(loc="upper left")
     ax_em.grid(True, alpha=0.4)
 
-    ax_slow.scatter(eigs.real[upper], f_hz[upper] * 1000, s=14, color="tab:blue")
-    f_line = np.linspace(0, 0.05, 50)
-    for zeta, ls in ((0.05, "--"), (0.10, ":")):
-        sigma = -zeta * 2 * np.pi * f_line / np.sqrt(1 - zeta**2)
-        ax_slow.plot(sigma, f_line * 1000, color="gray", ls=ls, lw=1)
-
-    # Slowest real mode apart from the AGC mode and the zero eigenvalues = FCR mode
-    other = np.where((np.abs(eigs.imag) < 1e-6) & (eigs.real < -1e-3))[0]
     if sim.AGC_ENABLED:
-        other = other[other != k]
-    k_fcr = other[np.argmax(eigs.real[other])]
-    ax_slow.plot(eigs[k_fcr].real, 0, "s", ms=10, mfc="none", mec="tab:blue",
-                 label=f"Slowest governor mode (FCR), tau = {-1 / eigs[k_fcr].real:.0f} s")
-    if sim.AGC_ENABLED:
+        ax_slow.scatter(eigs.real[upper], f_hz[upper] * 1000, s=14, color="tab:blue")
+        f_line = np.linspace(0, 0.05, 50)
+        for zeta, ls in ((0.05, "--"), (0.10, ":")):
+            sigma = -zeta * 2 * np.pi * f_line / np.sqrt(1 - zeta**2)
+            ax_slow.plot(sigma, f_line * 1000, color="gray", ls=ls, lw=1)
+        ax_slow.plot(eigs[k_fcr].real, 0, "s", ms=10, mfc="none", mec="tab:blue",
+                     label=f"Slowest governor mode (FCR), tau = {-1 / eigs[k_fcr].real:.0f} s")
         agc_label = (f"AGC mode, {abs(f_hz[k]) * 1000:.1f} mHz, damping {100 * damp[k]:.0f} %"
                      if abs(f_hz[k]) > 1e-4 else f"AGC mode, tau = {-1 / eigs[k].real:.0f} s")
         ax_slow.plot(eigs[k].real, abs(f_hz[k]) * 1000, "*", ms=16, color="tab:green", label=agc_label)
-    ax_slow.legend(loc="upper left")
-    ax_slow.axvline(0, color="black", lw=0.8)
-    ax_slow.set_xlim(-0.1, 0.01)
-    ax_slow.set_ylim(-1, 50)
-    ax_slow.set_xlabel("Real part (1/s)")
-    ax_slow.set_ylabel("Frequency (mHz)")
-    ax_slow.set_title("Slow modes near the origin (FCR and AGC)")
-    ax_slow.grid(True, alpha=0.4)
+        ax_slow.legend(loc="upper left")
+        ax_slow.axvline(0, color="black", lw=0.8)
+        ax_slow.set_xlim(-0.1, 0.01)
+        ax_slow.set_ylim(-1, 50)
+        ax_slow.set_xlabel("Real part (1/s)")
+        ax_slow.set_ylabel("Frequency (mHz)")
+        ax_slow.set_title("Slow modes near the origin (FCR and AGC)")
+        ax_slow.grid(True, alpha=0.4)
     fig.tight_layout()
 
     # =========================================================================
