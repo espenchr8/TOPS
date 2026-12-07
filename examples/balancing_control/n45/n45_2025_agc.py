@@ -373,6 +373,7 @@ def run_simulation():
     )
     vsc_power_mw = np.asarray(vsc_values)
     aggregate_vsc_change = np.sum(vsc_power_mw - vsc_power_mw[0], axis=1)
+  
 
     # Disturbance as a function of time (MW of extra net load), for the plots.
     if DISTURBANCE == "wind_variation":
