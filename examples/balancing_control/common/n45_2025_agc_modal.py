@@ -131,7 +131,7 @@ def plot_eigenvalues(r, filename):
     f_hz = eigs.imag / (2 * np.pi)
     upper = f_hz >= 0
 
-    fig, (ax_em, ax_slow) = plt.subplots(1, 2, figsize=(10, 4.2))
+    fig, (ax_em, ax_slow) = plt.subplots(1, 2, figsize=(8, 3.6))
 
     # Electromechanical modes with 5 % and 10 % damping lines
     ax_em.scatter(eigs.real[upper], f_hz[upper], s=12, color="tab:blue")
