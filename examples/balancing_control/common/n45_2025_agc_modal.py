@@ -160,10 +160,10 @@ def plot_eigenvalues(r, filename):
         sigma = -zeta * 2 * np.pi * f_line / np.sqrt(1 - zeta**2)
         ax_slow.plot(sigma, f_line * 1000, color="gray", ls=ls, lw=1)
     ax_slow.plot(eigs[k_fcr].real, 0, "s", ms=9, mfc="none", mec="tab:blue",
-                 label=f"FCR mode, tau = {-1 / eigs[k_fcr].real:.0f} s")
+                 label=rf"FCR mode, $\tau$ = {-1 / eigs[k_fcr].real:.0f} s")
     if k is not None:
         ax_slow.plot(eigs[k].real, abs(f_hz[k]) * 1000, "*", ms=14, color="tab:green",
-                     label=f"AGC mode, {agc_mode_text(r)}")
+                     label="AGC mode, " + agc_mode_text(r).replace("tau", r"$\tau$"))
     ax_slow.axvline(0, color="black", lw=0.8)
     ax_slow.set_xlim(-0.1, 0.01)
     ax_slow.set_ylim(-1, 50)
