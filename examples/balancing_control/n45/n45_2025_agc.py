@@ -89,7 +89,7 @@ CASE2_HVDC_SHARE = 0.3          # Share of the aFRR sent via NO_2-GB in Case 2
 # AGC SETTINGS
 # =============================================================================
 
-AGC_ENABLED = False
+AGC_ENABLED = True
 T_F = 2.0                       # Low-pass filter time constant (s)
 T_I = 100.0                     # Integral time (s); K_i = B / T_i
 K_P = 0.0                       # Proportional gain (MW/Hz); 0 = pure integral

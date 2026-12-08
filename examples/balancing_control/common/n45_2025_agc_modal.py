@@ -3,9 +3,12 @@
 Based on the TOPS modal-analysis example for N45. The only addition is the
 AGC: it is added to the model and connected exactly as in n45_2025_agc.py.
 
-All AGC settings (AGC_ENABLED, T_I, T_F, K_P, HVDC_SHARE, ...) are read from
-n45_2025_agc.py, so this analysis always matches the simulated case.
-Changes in common/agc.py are also included automatically.
+The analysis is run for all cases in MODAL_CASES (as described in the
+method): first without the AGC, then with the AGC for several integral
+times T_i, and for T_i = 100 s also with a share of the aFRR via HVDC.
+A summary table is printed, and the eigenvalue plot of PLOT_CASE is saved as
+a PDF. The other AGC settings (T_F, K_P, participating units, HVDC link) are
+read from n45_2025_agc.py, so they always match the time simulations.
 Place this file in balancing_control/common/ (or n45/); both work.
 """
 
@@ -28,146 +31,155 @@ from agc import add_agc_to_model, connect_agc, regulating_strength_mw_per_hz, us
 import n45_2025_agc as sim
 
 
-if __name__ == '__main__':
+# =============================================================================
+# SETTINGS
+# =============================================================================
 
-    # =========================================================================
-    # MODEL WITH AGC (same as in n45_2025_agc.py)
-    # =========================================================================
+# (name, AGC on, T_i in s, HVDC share)
+MODAL_CASES = [
+    ("No AGC", False, None, 0.0),
+    ("T_i = 25 s", True, 25.0, 0.0),
+    ("T_i = 50 s", True, 50.0, 0.0),
+    ("T_i = 100 s", True, 100.0, 0.0),
+    ("T_i = 200 s", True, 200.0, 0.0),
+    ("T_i = 100 s, HVDC 30%", True, 100.0, 0.3),
+]
+PLOT_CASE = "T_i = 100 s"       # Case shown in the eigenvalue plot (saved as PDF)
+SHOW_MODE_SHAPES = False        # Polar plot of the three least damped EM modes
 
+UNSTABLE_LIMIT = 1e-3           # A mode is counted as unstable if Re > this (1/s)
+
+
+# =============================================================================
+# ANALYSIS OF ONE CASE
+# =============================================================================
+
+def analyse(agc_on, T_i, hvdc_share):
+    """Linearize N45 (with or without the AGC) and identify the modes."""
     model = model_data.load()
 
-    if sim.AGC_ENABLED:
+    if agc_on:
         B = sum(regulating_strength_mw_per_hz(model).values())
-        K_I = B / sim.T_I
+        K_I = B / T_i
         add_agc_to_model(model, T_f=sim.T_F, K_p=sim.K_P, K_i=K_I)
-
         ps = dps.PowerSystemModel(model=model, user_mdl_lib=user_model_library())
         ps.init_dyn_sim()
-
         agc = ps.agc["AGC"]
         connect_agc(
             agc, ps,
             hydro_units=sim.HYDRO_AGC_UNITS,
             thermal_units=sim.THERMAL_AGC_UNITS,
-            hvdc_share=sim.HVDC_SHARE,
+            hvdc_share=hvdc_share,
             hvdc_link_split=sim.HVDC_LINK_SPLIT,
         )
-        print(f"\nCase: T_i = {sim.T_I:.0f} s, HVDC share = {sim.HVDC_SHARE:.0%}, K_i = {K_I:.1f} MW/(Hz s)")
     else:
         # AGC off: plain N45 model, exactly as in the TOPS example
         ps = dps.PowerSystemModel(model=model)
         ps.init_dyn_sim()
-        print("\nCase: AGC off (FCR only)")
-
-    # =========================================================================
-    # LINEARIZATION AND EIGENVALUES (TOPS)
-    # =========================================================================
 
     ps_lin = dps_mdl.PowerSystemModelLinearization(ps)
     ps_lin.linearize()
     ps_lin.eigenvalue_decomposition()
-
     eigs, damp, freq = ps_lin.eigs, ps_lin.damping, ps_lin.freq
 
-    # Least damped oscillating modes
-    print("\nLeast damped oscillating modes:")
-    osc = freq > 0.005
-    idx = np.where(osc)[0][np.argsort(damp[osc])][:10]
-    for i in idx:
-        print(f'{eigs[i].real:8.3f} {eigs[i].imag:8.3f}  f={freq[i]:.3f} Hz  zeta={100*damp[i]:.1f} %')
-    print('Re > 1e-6:', np.sum(eigs.real > 1e-6), '| tilnærmet null:', np.sum(abs(eigs) < 1e-6))
-
     # AGC mode: the mode where the AGC integrator state participates most
-    if sim.AGC_ENABLED:
+    k_agc = None
+    if agc_on:
         k_int = int(agc.pi.integrator.state_idx_global["x_i"][0])
         participation = np.abs(ps_lin.rev[k_int, :] * ps_lin.lev[:, k_int])
-        k = int(np.argmax(participation))
-        print(
-            f"\nAGC mode: {eigs[k].real:.4f} {eigs[k].imag:+.4f}j  "
-            f"tau = {-1 / eigs[k].real:.0f} s  f = {abs(freq[k]) * 1000:.1f} mHz  "
-            f"zeta = {100 * damp[k]:.0f} %"
-        )
+        k_agc = int(np.argmax(participation))
 
-    # =========================================================================
-    # PLOT 1: EIGENVALUES
-    # =========================================================================
+    # FCR mode: slowest non-oscillating mode apart from the AGC mode and the
+    # zero eigenvalues
+    other = np.where((np.abs(eigs.imag) < 1e-6) & (eigs.real < -UNSTABLE_LIMIT))[0]
+    if k_agc is not None:
+        other = other[other != k_agc]
+    k_fcr = int(other[np.argmax(eigs.real[other])])
 
-    # Electromechanical modes (0.1-2 Hz) with 5 % and 10 % damping lines.
-    # With AGC on, a second panel shows the slow modes near the origin
-    # (governors/FCR and the AGC mode). Frequency in Hz, upper half only.
+    # Electromechanical modes: 0.1-2.0 Hz, sorted by damping
+    em = np.where((freq > 0.1) & (freq < 2.0))[0]
+    em = em[np.argsort(damp[em])]
+
+    return {
+        "ps": ps, "ps_lin": ps_lin, "model": model,
+        "eigs": eigs, "damp": damp, "freq": freq,
+        "k_agc": k_agc, "k_fcr": k_fcr, "em": em,
+        "n_unstable": int(np.sum(eigs.real > UNSTABLE_LIMIT)),
+        "n_zero": int(np.sum(np.abs(eigs) < 1e-6)),
+    }
+
+
+def agc_mode_text(r):
+    """AGC mode as time constant (real) or frequency and damping (oscillating)."""
+    k = r["k_agc"]
+    if k is None:
+        return "-"
+    e = r["eigs"][k]
+    if abs(e.imag) < 1e-6:
+        return f"tau = {-1 / e.real:.0f} s"
+    return f"{abs(e.imag) / (2 * np.pi) * 1000:.1f} mHz, {100 * r['damp'][k]:.0f} %"
+
+
+# =============================================================================
+# EIGENVALUE PLOT (one case)
+# =============================================================================
+
+def plot_eigenvalues(r, filename):
+    """Left: electromechanical modes. Right: slow modes near the origin."""
+    eigs, damp, freq = r["eigs"], r["damp"], r["freq"]
+    k, k_fcr = r["k_agc"], r["k_fcr"]
     f_hz = eigs.imag / (2 * np.pi)
     upper = f_hz >= 0
-    title = (
-        f"T_i = {sim.T_I:.0f} s, HVDC share = {sim.HVDC_SHARE:.0%}"
-        if sim.AGC_ENABLED else "AGC off (FCR only)"
-    )
 
-    # Slowest real mode apart from the AGC mode and the zero eigenvalues = FCR mode
-    other = np.where((np.abs(eigs.imag) < 1e-6) & (eigs.real < -1e-3))[0]
-    if sim.AGC_ENABLED:
-        other = other[other != k]
-    k_fcr = other[np.argmax(eigs.real[other])]
-    print(f"Slowest governor mode (FCR): tau = {-1 / eigs[k_fcr].real:.0f} s")
+    fig, (ax_em, ax_slow) = plt.subplots(1, 2, figsize=(10, 4.2))
 
-    if sim.AGC_ENABLED:
-        fig, (ax_em, ax_slow) = plt.subplots(1, 2, figsize=(13, 5.5))
-    else:
-        fig, ax_em = plt.subplots(figsize=(7.5, 5.5))
-    # Re > 1e-3 ignores the rotor-angle reference mode, which is zero in theory
-    # but can come out slightly positive (~3e-4) in the numerical linearization.
-    fig.suptitle(f"Eigenvalues of N45 – {title}\n"
-                 f"Unstable modes (Re > 0.001): {int(np.sum(eigs.real > 1e-3))}")
-
-    ax_em.scatter(eigs.real[upper], f_hz[upper], s=14, color="tab:blue")
+    # Electromechanical modes with 5 % and 10 % damping lines
+    ax_em.scatter(eigs.real[upper], f_hz[upper], s=12, color="tab:blue")
     f_line = np.linspace(0, 2.0, 50)
     for zeta, ls in ((0.05, "--"), (0.10, ":")):
         sigma = -zeta * 2 * np.pi * f_line / np.sqrt(1 - zeta**2)
         ax_em.plot(sigma, f_line, color="gray", ls=ls, lw=1, label=f"{zeta:.0%} damping")
-    # Mark the three least damped EM modes (as in the table). Labels to the left
-    # of the points, the lowest shifted down so that they do not overlap.
-    em = np.where((freq > 0.1) & (freq < 2.0))[0]
-    for n, i in enumerate(em[np.argsort(damp[em])][:3]):
-        ax_em.plot(eigs[i].real, f_hz[i], "o", mfc="none", mec="tab:red", ms=10)
+    for n, i in enumerate(r["em"][:3]):
+        ax_em.plot(eigs[i].real, f_hz[i], "o", mfc="none", mec="tab:red", ms=9)
         ax_em.annotate(f"{freq[i]:.2f} Hz, {100 * damp[i]:.1f} %", (eigs[i].real, f_hz[i]),
                        xytext=(-12, (-14, 0, 0)[n]), textcoords="offset points",
-                       ha="right", va="center", color="tab:red")
+                       ha="right", va="center", color="tab:red", fontsize=8)
     ax_em.axvline(0, color="black", lw=0.8)
     ax_em.set_xlim(-2.5, 0.2)
     ax_em.set_ylim(0.1, 2.0)
     ax_em.set_xlabel("Real part (1/s)")
     ax_em.set_ylabel("Frequency (Hz)")
-    ax_em.set_title("Electromechanical modes")
-    ax_em.legend(loc="upper left")
+    ax_em.set_title("Electromechanical modes", fontsize=10)
+    ax_em.legend(loc="upper left", fontsize=8)
     ax_em.grid(True, alpha=0.4)
 
-    if sim.AGC_ENABLED:
-        ax_slow.scatter(eigs.real[upper], f_hz[upper] * 1000, s=14, color="tab:blue")
-        f_line = np.linspace(0, 0.05, 50)
-        for zeta, ls in ((0.05, "--"), (0.10, ":")):
-            sigma = -zeta * 2 * np.pi * f_line / np.sqrt(1 - zeta**2)
-            ax_slow.plot(sigma, f_line * 1000, color="gray", ls=ls, lw=1)
-        ax_slow.plot(eigs[k_fcr].real, 0, "s", ms=10, mfc="none", mec="tab:blue",
-                     label=f"Slowest governor mode (FCR), tau = {-1 / eigs[k_fcr].real:.0f} s")
-        agc_label = (f"AGC mode, {abs(f_hz[k]) * 1000:.1f} mHz, damping {100 * damp[k]:.0f} %"
-                     if abs(f_hz[k]) > 1e-4 else f"AGC mode, tau = {-1 / eigs[k].real:.0f} s")
-        ax_slow.plot(eigs[k].real, abs(f_hz[k]) * 1000, "*", ms=16, color="tab:green", label=agc_label)
-        ax_slow.legend(loc="upper left")
-        ax_slow.axvline(0, color="black", lw=0.8)
-        ax_slow.set_xlim(-0.1, 0.01)
-        ax_slow.set_ylim(-1, 50)
-        ax_slow.set_xlabel("Real part (1/s)")
-        ax_slow.set_ylabel("Frequency (mHz)")
-        ax_slow.set_title("Slow modes near the origin (FCR and AGC)")
-        ax_slow.grid(True, alpha=0.4)
+    # Slow modes near the origin (FCR and AGC)
+    ax_slow.scatter(eigs.real[upper], f_hz[upper] * 1000, s=12, color="tab:blue")
+    f_line = np.linspace(0, 0.05, 50)
+    for zeta, ls in ((0.05, "--"), (0.10, ":")):
+        sigma = -zeta * 2 * np.pi * f_line / np.sqrt(1 - zeta**2)
+        ax_slow.plot(sigma, f_line * 1000, color="gray", ls=ls, lw=1)
+    ax_slow.plot(eigs[k_fcr].real, 0, "s", ms=9, mfc="none", mec="tab:blue",
+                 label=f"FCR mode, tau = {-1 / eigs[k_fcr].real:.0f} s")
+    if k is not None:
+        ax_slow.plot(eigs[k].real, abs(f_hz[k]) * 1000, "*", ms=14, color="tab:green",
+                     label=f"AGC mode, {agc_mode_text(r)}")
+    ax_slow.axvline(0, color="black", lw=0.8)
+    ax_slow.set_xlim(-0.1, 0.01)
+    ax_slow.set_ylim(-1, 50)
+    ax_slow.set_xlabel("Real part (1/s)")
+    ax_slow.set_ylabel("Frequency (mHz)")
+    ax_slow.set_title("Slow modes near the origin", fontsize=10)
+    ax_slow.legend(loc="upper left", fontsize=8)
+    ax_slow.grid(True, alpha=0.4)
+
     fig.tight_layout()
+    fig.savefig(filename, bbox_inches="tight")
 
-    # =========================================================================
-    # PLOT 2: MODE SHAPES OF THE THREE LEAST DAMPED ELECTROMECHANICAL MODES
-    # =========================================================================
 
-    # Generator speed in each mode, as arrows coloured by country. Arrows that
-    # point in opposite directions mean that those generators swing against
-    # each other. Small arrows (< 10 % of the largest) are left out.
+def plot_mode_shapes(r):
+    """Generator speed in the three least damped EM modes, coloured by country."""
+    ps, ps_lin, model, freq, damp = r["ps"], r["ps_lin"], r["model"], r["freq"], r["damp"]
     mode_idx = ps_lin.get_mode_idx(['em', 'non_conj'], damp_threshold=0.3)[:3]
     mode_shape = ps_lin.rev[np.ix_(ps.gen['GEN'].state_idx_global['speed'], mode_idx)]
 
@@ -175,12 +187,12 @@ if __name__ == '__main__':
                "Sweden": ({21, 22, 23, 24}, "tab:blue"),
                "Finland": ({31}, "tab:green")}
     bus_header = list(model["buses"][0])
-    bus_area = {str(r[bus_header.index("name")]): int(r[bus_header.index("Area")]) for r in model["buses"][1:]}
+    bus_area = {str(row[bus_header.index("name")]): int(row[bus_header.index("Area")])
+                for row in model["buses"][1:]}
     gen_area = np.array([bus_area[str(b)] for b in ps.gen['GEN'].par["bus"]])
 
     fig, axes = plt.subplots(1, len(mode_idx), figsize=(4.5 * len(mode_idx), 4.8),
                              subplot_kw={'projection': 'polar'})
-    fig.suptitle("Mode shapes (generator speed) of the least damped electromechanical modes")
     for ax_, i, ms in zip(np.atleast_1d(axes), mode_idx, mode_shape.T):
         ms = ms / np.max(np.abs(ms))
         for region, (codes, color) in regions.items():
@@ -195,4 +207,37 @@ if __name__ == '__main__':
     np.atleast_1d(axes)[-1].legend(loc="upper left", bbox_to_anchor=(1.05, 1.0))
     fig.tight_layout()
 
+
+# =============================================================================
+# RUN SCRIPT
+# =============================================================================
+
+if __name__ == '__main__':
+    results = {}
+    for name, agc_on, T_i, share in MODAL_CASES:
+        print(f"Linearizing: {name} ...")
+        results[name] = analyse(agc_on, T_i, share)
+
+    # Summary table
+    print("\nModal analysis")
+    print("--------------")
+    print(f"{'Case':24s}{'AGC mode':>22s}{'FCR mode':>14s}{'Least damped EM mode':>26s}"
+          f"{'Unstable':>10s}{'Zero':>6s}")
+    for name, r in results.items():
+        i = r["em"][0]
+        em_text = f"{r['freq'][i]:.3f} Hz, {100 * r['damp'][i]:.1f} %"
+        fcr_text = f"tau = {-1 / r['eigs'][r['k_fcr']].real:.0f} s"
+        print(f"{name:24s}{agc_mode_text(r):>22s}{fcr_text:>14s}{em_text:>26s}"
+              f"{r['n_unstable']:>10d}{r['n_zero']:>6d}")
+
+    # Three least damped EM modes per case (to check that the AGC does not
+    # change them)
+    print("\nThree least damped electromechanical modes")
+    for name, r in results.items():
+        modes = ", ".join(f"{r['freq'][i]:.3f} Hz {100 * r['damp'][i]:.1f} %" for i in r["em"][:3])
+        print(f"  {name:24s}{modes}")
+
+    plot_eigenvalues(results[PLOT_CASE], "eigenvalues_Ti100.pdf")
+    if SHOW_MODE_SHAPES:
+        plot_mode_shapes(results[PLOT_CASE])
     plt.show()
