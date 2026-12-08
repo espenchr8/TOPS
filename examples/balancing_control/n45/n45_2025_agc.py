@@ -43,7 +43,7 @@ from agc import (
 EVENT_TIME = 1.0    #Forstyrrelsen skjer ved t = 1
 T_END = 600.0       #Simuleringen varer i 600 s (10 min).
 MAX_STEP = 5e-3
-FINAL_AVERAGING_WINDOW_S = 5.0
+FINAL_AVERAGING_WINDOW_S = 100.0  # Mean values at the end of the simulation (s)
 RESTORATION_BAND_HZ = 0.01  #Frekvensen regnes som tilbake når den holder seg innenfor ±10 mHz av 50 Hz.
 
 # Disturbance: "load_step", "hvdc_reduction" or "wind_variation"
@@ -397,7 +397,7 @@ def run_simulation():
         if k < len(t):
             print(f"COI frequency {t_check:.0f} s after event: {coi_frequency[k]:.4f} Hz")
     print(
-        "Mean COI frequency in final 5 s:",
+        f"Mean COI frequency in final {FINAL_AVERAGING_WINDOW_S:.0f} s:",
         f"{np.mean(coi_frequency[final_window]):.5f} Hz",
     )
 
@@ -413,10 +413,10 @@ def run_simulation():
         f"{restoration_time:.1f} s after the event",
     )
     print(
-        "Mean total governor response in final 5 s:",
+        f"Mean total governor response in final {FINAL_AVERAGING_WINDOW_S:.0f} s:",
         f"{np.mean(total_governor_response[final_window]):.1f} MW",
     )
-    print("Mean AGC command in final 5 s:", f"{np.mean(agc_command[final_window]):.1f} MW")
+    print(f"Mean AGC command in final {FINAL_AVERAGING_WINDOW_S:.0f} s:", f"{np.mean(agc_command[final_window]):.1f} MW")
     if DISTURBANCE == "wind_variation":
         k_end = min(int(np.searchsorted(t, EVENT_TIME + WIND_RAMP_S)), len(t) - 1)
         print(f"COI frequency at end of ramp: {coi_frequency[k_end]:.4f} Hz")
@@ -630,19 +630,20 @@ def case_metrics(results):
     after = t >= EVENT_TIME
     final = t >= t[-1] - FINAL_AVERAGING_WINDOW_S
     fcr = results["total_governor_response"] - results["afrr_to_generators"]
+    w = f"{FINAL_AVERAGING_WINDOW_S:.0f} s"
 
     metrics = {"Minimum frequency (Hz)": f"{np.min(f[after]):.3f}"}
     if DISTURBANCE == "wind_variation":
         k_end = min(int(np.searchsorted(t, EVENT_TIME + WIND_RAMP_S)), len(t) - 1)
         metrics["Frequency at end of ramp (Hz)"] = f"{f[k_end]:.3f}"
-    metrics["Mean frequency, final 5 s (Hz)"] = f"{np.mean(f[final]):.3f}"
+    metrics[f"Mean frequency, final {w} (Hz)"] = f"{np.mean(f[final]):.3f}"
     df = f[after] - f_n   # deviation from 50 Hz
     metrics["RMS of frequency deviation (mHz)"] = f"{1e3 * np.sqrt(np.mean(df**2)):.1f}"
     metrics["Max |frequency deviation| (mHz)"] = f"{1e3 * np.max(np.abs(df)):.1f}"
     metrics["Time outside +-10 mHz (s)"] = f"{np.sum(after & (np.abs(f - f_n) > RESTORATION_BAND_HZ)) * MAX_STEP:.0f}"
-    metrics["FCR, final 5 s (MW)"] = f"{np.mean(fcr[final]):.0f}"
-    metrics["aFRR, final 5 s (MW)"] = f"{np.mean(results['agc_command'][final]):.0f}"
-    metrics["aFRR via HVDC, final 5 s (MW)"] = f"{np.mean(results['afrr_to_hvdc'][final]):.0f}"
+    metrics[f"FCR, final {w} (MW)"] = f"{np.mean(fcr[final]):.0f}"
+    metrics[f"aFRR, final {w} (MW)"] = f"{np.mean(results['agc_command'][final]):.0f}"
+    metrics[f"aFRR via HVDC, final {w} (MW)"] = f"{np.mean(results['afrr_to_hvdc'][final]):.0f}"
     return metrics
 
 
@@ -662,7 +663,7 @@ def plot_case_comparison(results_0, results_1, label_1):
 
     # Frequency
     ax_f.plot(t, results_0["coi_frequency"], color="tab:red", lw=1.8, label="Case 0: FCR")
-    ax_f.plot(t, results_1["coi_frequency"], color="tab:blue", lw=1.8, label=f"Case 1: FCR + aFRR")
+    ax_f.plot(t, results_1["coi_frequency"], color="tab:blue", lw=1.8, label="Case 1: FCR + aFRR")
     ax_f.axhline(f_n, color="black", lw=1)
     ax_f.axhline(f_n - 0.1, color="gray", ls="--", lw=1)
     ax_f.text(t[-1], f_n - 0.1, " 49.9 Hz", va="center", ha="left", color="gray")
