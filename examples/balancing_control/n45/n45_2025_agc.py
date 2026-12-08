@@ -74,11 +74,15 @@ REGION_AREA_CODES = {
 SHOW_RESERVE_OVERVIEW = True
 SHOW_DETAILED_PLOT = True
 
-# Case comparison: run case 0 (FCR only, AGC off) and case 1 (FCR + aFRR with
-# the AGC settings below) one after the other, plot them together and print a
-# table. Takes about twice as long. The two plots above are shown for each
-# case if they are switched on (set them to False to get only the comparison).
+# Case comparison: run two cases one after the other, plot them together and
+# print a table. Takes about twice as long. The two plots above are shown for
+# each case if they are switched on (set them to False to get only the
+# comparison).
+#   "0-1": Case 0 (FCR only) and Case 1 (FCR + aFRR from hydro)
+#   "1-2": Case 1 and Case 2 (FCR + aFRR, CASE2_HVDC_SHARE of it via HVDC)
 RUN_CASE_COMPARISON = True
+COMPARISON_CASES = "1-2"
+CASE2_HVDC_SHARE = 0.3          # Share of the aFRR sent via NO_2-GB in Case 2
 
 
 # =============================================================================
@@ -450,6 +454,8 @@ def run_simulation():
         "aggregate_vsc_change": aggregate_vsc_change,
         "hvdc_change": hvdc_change,
         "hvdc_names": vsc_names[hvdc_idx],
+        "agc_enabled": AGC_ENABLED,
+        "hvdc_share": HVDC_SHARE,
     }
 
 
@@ -643,11 +649,14 @@ def case_metrics(results):
     metrics["Time outside +-10 mHz (s)"] = f"{np.sum(after & (np.abs(f - f_n) > RESTORATION_BAND_HZ)) * MAX_STEP:.0f}"
     metrics[f"FCR, final {w} (MW)"] = f"{np.mean(fcr[final]):.0f}"
     metrics[f"aFRR, final {w} (MW)"] = f"{np.mean(results['agc_command'][final]):.0f}"
-    metrics[f"aFRR via HVDC, final {w} (MW)"] = f"{np.mean(results['afrr_to_hvdc'][final]):.0f}"
+    metrics[f"  from hydro, final {w} (MW)"] = f"{np.mean(results['afrr_to_generators'][final]):.0f}"
+    metrics[f"  via HVDC, final {w} (MW)"] = f"{np.mean(results['afrr_to_hvdc'][final]):.0f}"
+    k_gb = list(results["hvdc_names"]).index("NO_2-GB")
+    metrics[f"NO_2-GB change, final {w} (MW)"] = f"{np.mean(results['hvdc_change'][final, k_gb]):.0f}"
     return metrics
 
 
-def plot_case_comparison(results_0, results_1, label_1):
+def plot_case_comparison(results_0, results_1, label_1=None):
     """Case 0 (FCR only) and case 1 (FCR + aFRR) in one figure.
 
     Top:    frequency of both cases.
@@ -673,10 +682,10 @@ def plot_case_comparison(results_0, results_1, label_1):
 
     # Power: who covers the disturbance
     ax_p.plot(t, results_0["disturbance_mw"], color="gray", ls="--", lw=1, label="Disturbance")
-    ax_p.plot(t, fcr_0, color="tab:red", lw=1.8, label="FCR, case 0")
-    ax_p.plot(t, fcr_1, color="tab:blue", lw=1.8, label="FCR, case 1")
-    ax_p.plot(t, results_1["agc_command"], color="tab:green", lw=2.2, label="aFRR, case 1")
-    if HVDC_SHARE > 0:
+    ax_p.plot(t, fcr_0, color="tab:red", lw=1.8, label="FCR, Case 0")
+    ax_p.plot(t, fcr_1, color="tab:blue", lw=1.8, label="FCR, Case 1")
+    ax_p.plot(t, results_1["agc_command"], color="tab:green", lw=2.2, label="aFRR, Case 1")
+    if results_1["hvdc_share"] > 0:
         ax_p.plot(t, results_1["afrr_to_hvdc"], color="tab:purple", lw=1.5, ls="--",
                   label="  of which via HVDC")
     ax_p.axhline(0.0, color="gray", lw=0.8)
@@ -698,39 +707,103 @@ def plot_case_comparison(results_0, results_1, label_1):
     fig.savefig("case_comparison.pdf", bbox_inches="tight")
 
 
+def plot_case_comparison_12(results_1, results_2):
+    """Case 1 (aFRR from hydro) and Case 2 (part of the aFRR via HVDC).
+
+    Top:    frequency of both cases.
+    Bottom: aFRR and FCR of both cases. In Case 2 the aFRR is split into the
+            hydro command and the actual power change of NO_2-GB.
+    """
+    t = results_1["time"]
+    f_n = results_1["nominal_frequency"]
+    fcr_1 = results_1["total_governor_response"] - results_1["afrr_to_generators"]
+    fcr_2 = results_2["total_governor_response"] - results_2["afrr_to_generators"]
+    k_gb = list(results_2["hvdc_names"]).index("NO_2-GB")
+    hvdc_2 = results_2["hvdc_change"][:, k_gb]
+    share = results_2["hvdc_share"]
+
+    fig, (ax_f, ax_p) = plt.subplots(2, 1, sharex=True, figsize=(8, 6), gridspec_kw={"hspace": 0.12})
+
+    # Frequency
+    ax_f.plot(t, results_1["coi_frequency"], color="tab:blue", lw=1.8, label="Case 1: aFRR from hydro")
+    ax_f.plot(t, results_2["coi_frequency"], color="tab:orange", lw=1.8, ls="--",
+              label=f"Case 2: {share:.0%} of aFRR via HVDC")
+    ax_f.axhline(f_n, color="black", lw=1)
+    ax_f.axhline(f_n - 0.1, color="gray", ls="--", lw=1)
+    ax_f.text(t[-1], f_n - 0.1, " 49.9 Hz", va="center", ha="left", color="gray")
+    ax_f.set_ylabel("Frequency, COI (Hz)")
+    ax_f.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
+    ax_f.legend(loc="lower left", ncol=2, bbox_to_anchor=(0.0, 0.07))
+
+    # Power: column 1 of the legend is Case 1, column 2 is Case 2
+    ax_p.plot(t, results_1["disturbance_mw"], color="gray", ls="--", lw=1, label="Disturbance")
+    ax_p.plot(t, results_1["agc_command"], color="tab:blue", lw=1.8, label="aFRR, Case 1")
+    ax_p.plot(t, fcr_1, color="tab:blue", lw=1.2, ls=":", label="FCR, Case 1")
+    ax_p.plot(t, results_2["afrr_to_generators"], color="tab:orange", lw=1.8, label="aFRR hydro, Case 2")
+    ax_p.plot(t, hvdc_2, color="tab:green", lw=1.8, label="aFRR HVDC, Case 2")
+    ax_p.plot(t, fcr_2, color="tab:orange", lw=1.2, ls=":", label="FCR, Case 2")
+    ax_p.axhline(0.0, color="gray", lw=0.8)
+    ax_p.set_ylim(-50, 760)
+    ax_p.set_ylabel("Power (MW)")
+    ax_p.set_xlabel("Time (s)")
+    ax_p.legend(loc="upper left", ncol=2, fontsize=8)
+
+    for ax in (ax_f, ax_p):
+        ax.axvline(EVENT_TIME, color="black", ls=":", lw=1)
+        if DISTURBANCE == "wind_variation":
+            ax.axvline(EVENT_TIME + WIND_RAMP_S, color="tab:purple", ls="--", lw=1)
+        ax.set_xlim(0.0, t[-1])
+        ax.grid(True, alpha=0.4)
+    if DISTURBANCE == "wind_variation":
+        ax_f.text(EVENT_TIME + WIND_RAMP_S, 1.02, "End of ramp", transform=ax_f.get_xaxis_transform(),
+                  ha="center", va="bottom", color="tab:purple")
+    fig.align_ylabels((ax_f, ax_p))
+    fig.subplots_adjust(left=0.10, right=0.90, top=0.93, bottom=0.10)
+    fig.savefig("case_comparison_12.pdf", bbox_inches="tight")
+
+
 # =============================================================================
 # RUN SCRIPT
 # =============================================================================
 
 if __name__ == "__main__":
     if RUN_CASE_COMPARISON:
-        label_1 = f"T_i = {T_I:.0f} s, HVDC share = {HVDC_SHARE:.0%}"
-        print("\n=== Case 0: FCR only ===")
-        AGC_ENABLED = False
-        AGC_TEXT = "AGC off (FCR only)"
-        results_0 = run_simulation()
-        if SHOW_RESERVE_OVERVIEW:
-            plot_reserve_overview(results_0)
-        if SHOW_DETAILED_PLOT:
-            plot_results(results_0)
+        # (name, AGC on, HVDC share) for the two cases
+        if COMPARISON_CASES == "0-1":
+            runs = [("Case 0", False, 0.0), ("Case 1", True, 0.0)]
+        elif COMPARISON_CASES == "1-2":
+            runs = [("Case 1", True, 0.0), ("Case 2", True, CASE2_HVDC_SHARE)]
+        else:
+            raise ValueError(f"Unknown COMPARISON_CASES: {COMPARISON_CASES}")
 
-        print("\n=== Case 1: FCR + aFRR ===")
-        AGC_ENABLED = True
-        AGC_TEXT = label_1
-        results_1 = run_simulation()
-        if SHOW_RESERVE_OVERVIEW:
-            plot_reserve_overview(results_1)
-        if SHOW_DETAILED_PLOT:
-            plot_results(results_1)
+        all_results = []
+        for name, agc_on, share in runs:
+            print(f"\n=== {name} ===")
+            AGC_ENABLED = agc_on
+            HVDC_SHARE = share
+            AGC_TEXT = (
+                f"T_i = {T_I:.0f} s, HVDC share = {HVDC_SHARE:.0%}" if AGC_ENABLED
+                else "AGC off (FCR only)"
+            )
+            res = run_simulation()
+            if SHOW_RESERVE_OVERVIEW:
+                plot_reserve_overview(res)
+            if SHOW_DETAILED_PLOT:
+                plot_results(res)
+            all_results.append(res)
 
-        m0, m1 = case_metrics(results_0), case_metrics(results_1)
+        (name_a, _, _), (name_b, _, _) = runs
+        m_a, m_b = case_metrics(all_results[0]), case_metrics(all_results[1])
         print("\nCase comparison")
         print("---------------")
-        print(f"{'':34s}{'Case 0':>10s}{'Case 1':>10s}")
-        for key in m0:
-            print(f"{key:34s}{m0[key]:>10s}{m1[key]:>10s}")
+        print(f"{'':36s}{name_a:>10s}{name_b:>10s}")
+        for key in m_a:
+            print(f"{key:36s}{m_a[key]:>10s}{m_b[key]:>10s}")
 
-        plot_case_comparison(results_0, results_1, label_1)
+        if COMPARISON_CASES == "0-1":
+            plot_case_comparison(all_results[0], all_results[1])
+        else:
+            plot_case_comparison_12(all_results[0], all_results[1])
     else:
         results = run_simulation()
         if SHOW_RESERVE_OVERVIEW:
