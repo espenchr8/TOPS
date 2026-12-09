@@ -81,7 +81,7 @@ SHOW_DETAILED_PLOT = True
 #   "0-1": Case 0 (FCR only) and Case 1 (FCR + aFRR from hydro)
 #   "1-2": Case 1 and Case 2 (FCR + aFRR, CASE2_HVDC_SHARE of it via HVDC)
 RUN_CASE_COMPARISON = True
-COMPARISON_CASES = "1-2"
+COMPARISON_CASES = "0-1"
 CASE2_HVDC_SHARE = 0.3          # Share of the aFRR sent via NO_2-GB in Case 2
 
 
@@ -393,6 +393,10 @@ def run_simulation():
     post_idx = np.where(post_event)[0]
     nadir_idx = int(post_idx[np.argmin(coi_frequency[post_event])])
     final_window = t >= T_END - FINAL_AVERAGING_WINDOW_S
+        # Extra electrical power from the torque form of the swing equation (MW)
+    extra_torque = np.sum(governor_p_m * mechanical_base_mw * (-speed), axis=1)
+    print(f"Extra power from torque form, final {FINAL_AVERAGING_WINDOW_S:.0f} s: "
+          f"{np.mean(extra_torque[final_window]):.1f} MW")
 
     print("COI-frequency nadir:", f"{coi_frequency[nadir_idx]:.5f} Hz")
     print("Time to nadir:", f"{t[nadir_idx] - EVENT_TIME:.3f} s")
