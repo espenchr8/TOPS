@@ -81,7 +81,7 @@ SHOW_DETAILED_PLOT = True
 #   "0-1": Case 0 (FCR only) and Case 1 (FCR + aFRR from hydro)
 #   "1-2": Case 1 and Case 2 (FCR + aFRR, CASE2_HVDC_SHARE of it via HVDC)
 RUN_CASE_COMPARISON = True
-COMPARISON_CASES = "0-1"
+COMPARISON_CASES = "1-2"
 CASE2_HVDC_SHARE = 0.3          # Share of the aFRR sent via NO_2-GB in Case 2
 
 
