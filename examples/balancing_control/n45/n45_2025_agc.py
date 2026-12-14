@@ -14,7 +14,6 @@ net-load variation (time series) made by changing the wind-power set-points.
 The AGC model and its connections are in ../common/agc.py.
 """
 
-import pickle
 import sys
 import traceback
 from pathlib import Path
@@ -98,12 +97,6 @@ OUTAGE_ZOOM_S = 20.0            # Length of the zoomed outage figure (s)
 # All HYGOV units are printed with area and rating so the choice can be checked.
 HYDRO_PLOT_UNIT = None
 HYDRO_PLOT_AREA = None
-
-# The results of each run are saved to RESULTS_FILE. With LOAD_SAVED_RESULTS
-# = True, the figures and tables are made from the saved file without new
-# simulations (e.g. to change HYDRO_PLOT_UNIT or the figure layout).
-RESULTS_FILE = "outage_results.pkl"
-LOAD_SAVED_RESULTS = False
 
 
 # =============================================================================
@@ -970,7 +963,7 @@ def plot_outage_zoom(results, filename="outage_first_20s.pdf"):
     ax_f.axhline(f_n, color="black", lw=0.8)
     ax_f.set_ylabel("Frequency (Hz)")
     ax_f.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
-    ax_f.legend(loc="upper right", ncol=2, fontsize=8)
+    ax_f.legend(loc="upper right", bbox_to_anchor=(0.99, 0.92), ncol=2, fontsize=8)
 
     ax_p.plot(t[window], results["unit_pe_change"][window], color="tab:blue", lw=1.2,
               label=f"{results['unit_name']}, electrical")
@@ -1019,21 +1012,20 @@ def plot_outage_long(results_list, labels, filename="outage_600s.pdf"):
     ax_f.legend(loc="lower right", fontsize=8)
 
     fcr_last = last["total_governor_response"] - last["afrr_to_generators"]
-    ax_p.plot(t, last["disturbance_mw"], color="gray", ls="--", lw=1, label="Lost import")
-    ax_p.plot(t, fcr_last, color="tab:blue", lw=1.6, label="FCR")
-    ax_p.plot(t, last["afrr_to_generators"], color="tab:orange", lw=1.6, label="aFRR, hydro")
-    ax_p.plot(t, last["hvdc_change"][:, k_gb], color="tab:green", lw=1.6, label="aFRR, NO_2-GB")
+    ax_p.plot(t, last["disturbance_mw"], color="gray", ls="--", lw=1, label="Disturbance")
+    ax_p.plot(t, fcr_last, color="tab:blue", lw=1.6, label="FCR, Case 2")
+    ax_p.plot(t, last["afrr_to_generators"], color="tab:orange", lw=1.6, label="aFRR hydro, Case 2")
+    ax_p.plot(t, last["hvdc_change"][:, k_gb], color="tab:green", lw=1.6, label="aFRR HVDC, Case 2")
     ax_p.axhline(0.0, color="gray", lw=0.8)
     ax_p.set_ylabel("Power (MW)")
-    ax_p.legend(loc="upper center", bbox_to_anchor=(0.6, 0.93), ncol=2, fontsize=8,
-                title=labels[-1], title_fontsize=8)
+    ax_p.legend(loc="center right", bbox_to_anchor=(0.99, 0.48), ncol=2, fontsize=8)
 
     for res, label, color, ls in zip(results_list, labels, colors, styles):
         ax_u.plot(t, res["unit_pm_change"], color=color, ls=ls, lw=1.6, label=label)
     ax_u.axhline(0.0, color="gray", lw=0.8)
     ax_u.set_ylabel(f"{last['unit_name']} (MW)")
     ax_u.set_xlabel("Time (s)")
-    ax_u.legend(loc="lower right", fontsize=8)
+    ax_u.legend(loc="lower right", bbox_to_anchor=(0.99, 0.10), fontsize=8)
 
     for ax in (ax_f, ax_p, ax_u):
         ax.axvline(EVENT_TIME, color="black", ls=":", lw=1)
@@ -1061,47 +1053,31 @@ if __name__ == "__main__":
         else:
             raise ValueError(f"Unknown COMPARISON_CASES: {COMPARISON_CASES}")
 
-        if LOAD_SAVED_RESULTS:
-            with open(RESULTS_FILE, "rb") as fh:
-                saved = pickle.load(fh)
-            all_results = saved["results"]
-            runs = saved["runs"]
-            DISTURBANCE = saved["disturbance"]
-            print(f"Loaded {len(all_results)} runs from {RESULTS_FILE}")
-        else:
-            all_results = []
-            for name, agc_on, share in runs:
-                print(f"\n=== {name} ===")
-                AGC_ENABLED = agc_on
-                HVDC_SHARE = share
-                AGC_TEXT = (
-                    f"T_i = {T_I:.0f} s, HVDC share = {HVDC_SHARE:.0%}" if AGC_ENABLED
-                    else "AGC off (FCR only)"
-                )
-                res = run_simulation()
-                all_results.append(res)
-                # Save after every run, so that nothing is lost if a later step fails
-                try:
-                    with open(RESULTS_FILE, "wb") as fh:
-                        pickle.dump({"results": all_results, "runs": runs[:len(all_results)],
-                                     "disturbance": DISTURBANCE}, fh)
-                    print(f"Results saved to {RESULTS_FILE}")
-                except Exception:
-                    traceback.print_exc()
-                for show, plot in ((SHOW_RESERVE_OVERVIEW, plot_reserve_overview),
-                                   (SHOW_DETAILED_PLOT, plot_results)):
-                    if show:
-                        try:
-                            plot(res)
-                        except Exception:
-                            traceback.print_exc()
+        all_results = []
+        for name, agc_on, share in runs:
+            print(f"\n=== {name} ===")
+            AGC_ENABLED = agc_on
+            HVDC_SHARE = share
+            AGC_TEXT = (
+                f"T_i = {T_I:.0f} s, HVDC share = {HVDC_SHARE:.0%}" if AGC_ENABLED
+                else "AGC off (FCR only)"
+            )
+            res = run_simulation()
+            all_results.append(res)
+            for show, plot in ((SHOW_RESERVE_OVERVIEW, plot_reserve_overview),
+                               (SHOW_DETAILED_PLOT, plot_results)):
+                if show:
+                    try:
+                        plot(res)
+                    except Exception:
+                        traceback.print_exc()
 
         def safe(step, *args, **kwargs):
             """Run one post-processing step; print the error and go on if it fails."""
             try:
                 step(*args, **kwargs)
             except Exception:
-                print(f"\n*** {step.__name__} failed (results are saved in {RESULTS_FILE}):")
+                print(f"\n*** {step.__name__} failed:")
                 traceback.print_exc()
 
         def print_comparison_table():
@@ -1124,7 +1100,8 @@ if __name__ == "__main__":
             safe(print_outage_estimates, *all_results)
             safe(plot_outage_zoom, all_results[-1])
             safe(plot_outage_long, all_results,
-                 ["FCR only", "FCR + aFRR", f"FCR + aFRR, {CASE2_HVDC_SHARE:.0%} via HVDC"])
+                 ["Case 0: FCR", "Case 1: FCR + aFRR",
+                  f"Case 2: {CASE2_HVDC_SHARE:.0%} of aFRR via HVDC"])
     else:
         results = run_simulation()
         if SHOW_RESERVE_OVERVIEW:
