@@ -78,11 +78,23 @@ SHOW_DETAILED_PLOT = True
 # print a table. Takes about twice as long. The two plots above are shown for
 # each case if they are switched on (set them to False to get only the
 # comparison).
-#   "0-1": Case 0 (FCR only) and Case 1 (FCR + aFRR from hydro)
-#   "1-2": Case 1 and Case 2 (FCR + aFRR, CASE2_HVDC_SHARE of it via HVDC)
+#   "0-1":    Case 0 (FCR only) and Case 1 (FCR + aFRR from hydro)
+#   "1-2":    Case 1 and Case 2 (FCR + aFRR, CASE2_HVDC_SHARE of it via HVDC)
+#   "outage": loss of the HVDC import on HVDC_EVENT_LINK (dimensioning
+#             incident), run with FCR only, FCR + aFRR and FCR + aFRR with
+#             CASE2_HVDC_SHARE via HVDC. DISTURBANCE is then set to
+#             "hvdc_reduction" automatically. Two figures are saved: the first
+#             OUTAGE_ZOOM_S seconds and the whole simulation.
 RUN_CASE_COMPARISON = True
-COMPARISON_CASES = "1-2"
+COMPARISON_CASES = "outage"
 CASE2_HVDC_SHARE = 0.3          # Share of the aFRR sent via NO_2-GB in Case 2
+OUTAGE_ZOOM_S = 20.0            # Length of the zoomed outage figure (s)
+
+# One hydro unit whose power is shown in the outage figures. None = the
+# largest HYGOV unit in area HYDRO_PLOT_AREA (the candidates are printed so
+# that the choice can be checked), or give a generator name, e.g. "G5300-1".
+HYDRO_PLOT_UNIT = None
+HYDRO_PLOT_AREA = 12            # Area code of NO2 in the N45 bus data (check printout)
 
 
 # =============================================================================
@@ -217,6 +229,23 @@ def run_simulation():
     vsc_names = np.asarray(vsc.par["name"], dtype=str)
     vsc_s_n = np.asarray(vsc.par["S_n"], dtype=float)
     hvdc_idx = np.where(~np.char.startswith(vsc_names, "WG"))[0]
+
+    # Hydro unit shown in the outage figures (largest HYGOV unit in the area).
+    gen_names = np.asarray(gen.par["name"], dtype=str)
+    gen_buses = np.asarray(gen.par["bus"], dtype=str)
+    if HYDRO_PLOT_UNIT is not None:
+        k_unit = gen_index[HYDRO_PLOT_UNIT]
+    else:
+        candidates = [k for k in hygov_indices if gen_area[k] == HYDRO_PLOT_AREA]
+        if not candidates:
+            print(f"No HYGOV unit in area {HYDRO_PLOT_AREA}; using the largest HYGOV unit.")
+            candidates = list(hygov_indices)
+        k_unit = int(max(candidates, key=lambda k: rating_mva[k]))
+        print(f"HYGOV units in area {HYDRO_PLOT_AREA}:",
+              ", ".join(f"{gen_names[k]} (bus {gen_buses[k]}, {rating_mva[k]:.0f} MVA)"
+                        for k in candidates))
+    print(f"Hydro unit in the outage figures: {gen_names[k_unit]} "
+          f"(bus {gen_buses[k_unit]}, area {gen_area[k_unit]}, {rating_mva[k_unit]:.0f} MVA)")
 
     # =========================================================================
     # DISTURBANCE
@@ -377,6 +406,21 @@ def run_simulation():
     )
     vsc_power_mw = np.asarray(vsc_values)
     aggregate_vsc_change = np.sum(vsc_power_mw - vsc_power_mw[0], axis=1)
+
+    # Selected hydro unit: mechanical power change (governor response) and
+    # electrical power change. The electrical power follows from the swing
+    # equation in torque form, P_e = P_m/(1 + dw) - 2H d(dw)/dt (pu on rating),
+    # and includes the inertial response and the electromechanical swings.
+    h_unit = float(np.asarray(gen.par["H"], dtype=float)[k_unit])
+    dw_unit = speed[:, k_unit]
+    p_e_unit = governor_p_m[:, k_unit] / (1.0 + dw_unit) - 2.0 * h_unit * np.gradient(dw_unit, t)
+    unit_pm_change = (governor_p_m[:, k_unit] - governor_p_m[0, k_unit]) * mechanical_base_mw[k_unit]
+    unit_pe_change = (p_e_unit - p_e_unit[0]) * mechanical_base_mw[k_unit]
+    unit_frequency = nominal_frequency * (1.0 + dw_unit)
+
+    # Limits: largest hydro mechanical power (pu) and largest converter power (pu)
+    print(f"Largest HYGOV mechanical power: {np.max(governor_p_m[:, hygov_indices]):.3f} pu")
+    print(f"Largest HVDC converter power: {np.max(np.abs(hvdc_power_mw) / vsc_s_n[hvdc_idx]):.3f} pu")
   
 
     # Disturbance as a function of time (MW of extra net load), for the plots.
@@ -460,6 +504,11 @@ def run_simulation():
         "hvdc_names": vsc_names[hvdc_idx],
         "agc_enabled": AGC_ENABLED,
         "hvdc_share": HVDC_SHARE,
+        # Outage figures: selected hydro unit
+        "unit_name": str(gen_names[k_unit]),
+        "unit_pm_change": unit_pm_change,
+        "unit_pe_change": unit_pe_change,
+        "unit_frequency": unit_frequency,
     }
 
 
@@ -643,6 +692,12 @@ def case_metrics(results):
     w = f"{FINAL_AVERAGING_WINDOW_S:.0f} s"
 
     metrics = {"Minimum frequency (Hz)": f"{np.min(f[after]):.3f}"}
+    if DISTURBANCE != "wind_variation":
+        first = after & (t <= EVENT_TIME + 0.5)
+        metrics["Time to minimum (s)"] = f"{results['nadir_time'] - EVENT_TIME:.1f}"
+        metrics["RoCoF, first 0.5 s (Hz/s)"] = f"{np.min(results['rocof'][first]):.3f}"
+        k30 = min(int(np.searchsorted(t, EVENT_TIME + 30.0)), len(t) - 1)
+        metrics["Frequency 30 s after (Hz)"] = f"{f[k30]:.3f}"
     if DISTURBANCE == "wind_variation":
         k_end = min(int(np.searchsorted(t, EVENT_TIME + WIND_RAMP_S)), len(t) - 1)
         metrics["Frequency at end of ramp (Hz)"] = f"{f[k_end]:.3f}"
@@ -767,16 +822,176 @@ def plot_case_comparison_12(results_1, results_2):
 
 
 # =============================================================================
+# OUTAGE OF THE HVDC IMPORT (DIMENSIONING INCIDENT)
+# =============================================================================
+
+def time_to_fraction(t, y, fraction=1.0 - np.exp(-1.0)):
+    """Time after EVENT_TIME when y first reaches `fraction` of its final value
+    (mean of the final window). With the default 63 %, this is the time
+    constant of a first-order response."""
+    final = np.mean(y[t >= t[-1] - FINAL_AVERAGING_WINDOW_S])
+    after = np.where((t >= EVENT_TIME) & (np.abs(y) >= fraction * abs(final)))[0]
+    return float(t[after[0]] - EVENT_TIME) if len(after) else float("nan")
+
+
+def oscillation_estimate(t, y, t_start, t_stop):
+    """Dominant oscillation frequency (Hz) and damping ratio of y in a window.
+
+    The frequency is the largest peak of the spectrum between 0.1 and 2 Hz.
+    The damping is from the logarithmic decrement of successive positive peaks.
+    Both are rough estimates for comparison with the modal analysis.
+    """
+    w = (t >= t_start) & (t <= t_stop)
+    tw, yw = t[w], y[w]
+    yw = yw - np.polyval(np.polyfit(tw, yw, 2), tw)     # remove slow trend
+    dt = tw[1] - tw[0]
+    n = 8 * len(yw)
+    spec = np.abs(np.fft.rfft(yw * np.hanning(len(yw)), n))
+    freqs = np.fft.rfftfreq(n, dt)
+    band = (freqs > 0.1) & (freqs < 2.0)
+    f_osc = float(freqs[band][np.argmax(spec[band])])
+
+    peaks = [k for k in range(1, len(yw) - 1)
+             if yw[k] > yw[k - 1] and yw[k] >= yw[k + 1] and yw[k] > 0]
+    peaks = [k for k in peaks if yw[k] > 0.1 * np.max(yw)][:5]
+    if len(peaks) >= 2:
+        delta = np.mean(np.log(yw[peaks[:-1]] / yw[peaks[1:]]))
+        zeta = float(delta / np.sqrt(4 * np.pi**2 + delta**2))
+    else:
+        zeta = float("nan")
+    return f_osc, zeta
+
+
+def print_outage_estimates(results_fcr, results_afrr, results_hvdc):
+    """Time constants and oscillation read from the time series, to compare
+    with the modal analysis (FCR mode 32 s, AGC mode 100 s / 111 s,
+    least damped electromechanical mode 0.80 Hz, 8 %)."""
+    t = results_fcr["time"]
+    fcr_only = results_fcr["total_governor_response"]
+    print("\nEstimates from the time series (compare with the modal analysis)")
+    print("-----------------------------------------------------------------")
+    print(f"  FCR only: 63 % of final governor response after {time_to_fraction(t, fcr_only):.0f} s")
+    print(f"  FCR + aFRR: 63 % of final aFRR after {time_to_fraction(t, results_afrr['agc_command']):.0f} s")
+    print(f"  FCR + aFRR via HVDC: 63 % of final aFRR after {time_to_fraction(t, results_hvdc['agc_command']):.0f} s")
+    for region in ("Norway", "Sweden", "Finland"):
+        dev = results_afrr["regional_frequency"][region] - results_afrr["coi_frequency"]
+        f_osc, zeta = oscillation_estimate(t, dev, EVENT_TIME + 0.5, EVENT_TIME + OUTAGE_ZOOM_S)
+        print(f"  {region} - COI frequency: oscillation {f_osc:.2f} Hz, damping about {100 * zeta:.0f} %")
+    dev = results_afrr["unit_frequency"] - results_afrr["coi_frequency"]
+    f_osc, zeta = oscillation_estimate(t, dev, EVENT_TIME + 0.5, EVENT_TIME + OUTAGE_ZOOM_S)
+    print(f"  {results_afrr['unit_name']} - COI frequency: oscillation {f_osc:.2f} Hz, "
+          f"damping about {100 * zeta:.0f} %")
+
+
+def plot_outage_zoom(results, filename="outage_first_20s.pdf"):
+    """The first OUTAGE_ZOOM_S seconds after the outage (one case).
+
+    Top:    COI frequency and the frequency of each country, which shows the
+            electromechanical swings.
+    Bottom: electrical and mechanical power change of the selected hydro unit,
+            and the power change of NO_2-GB.
+    """
+    t = results["time"]
+    f_n = results["nominal_frequency"]
+    k_gb = list(results["hvdc_names"]).index("NO_2-GB")
+    window = t <= EVENT_TIME + OUTAGE_ZOOM_S
+
+    fig, (ax_f, ax_p) = plt.subplots(2, 1, sharex=True, figsize=(8, 6), gridspec_kw={"hspace": 0.12})
+
+    ax_f.plot(t[window], results["coi_frequency"][window], "k", lw=2.0, label="COI")
+    for (region, freq), color in zip(results["regional_frequency"].items(),
+                                     ("tab:red", "tab:blue", "tab:green")):
+        ax_f.plot(t[window], freq[window], color=color, lw=1.0, label=region)
+    ax_f.axhline(f_n, color="black", lw=0.8)
+    ax_f.set_ylabel("Frequency (Hz)")
+    ax_f.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
+    ax_f.legend(loc="upper right", ncol=2, fontsize=8)
+
+    ax_p.plot(t[window], results["unit_pe_change"][window], color="tab:blue", lw=1.2,
+              label=f"{results['unit_name']}, electrical")
+    ax_p.plot(t[window], results["unit_pm_change"][window], color="tab:blue", lw=1.8, ls="--",
+              label=f"{results['unit_name']}, mechanical")
+    ax_p.plot(t[window], results["hvdc_change"][window, k_gb], color="tab:green", lw=1.8,
+              label="NO_2-GB")
+    ax_p.axhline(0.0, color="gray", lw=0.8)
+    ax_p.set_ylabel("Power change (MW)")
+    ax_p.set_xlabel("Time (s)")
+    ax_p.legend(loc="lower right", fontsize=8)
+
+    for ax in (ax_f, ax_p):
+        ax.axvline(EVENT_TIME, color="black", ls=":", lw=1)
+        ax.set_xlim(0.0, EVENT_TIME + OUTAGE_ZOOM_S)
+        ax.grid(True, alpha=0.4)
+    fig.align_ylabels((ax_f, ax_p))
+    fig.subplots_adjust(left=0.12, right=0.97, top=0.97, bottom=0.10)
+    fig.savefig(filename, bbox_inches="tight")
+
+
+def plot_outage_long(results_list, labels, filename="outage_600s.pdf"):
+    """The whole simulation after the outage, for all control setups.
+
+    Top:    COI frequency of each setup.
+    Middle: reserves in the last setup (FCR, aFRR from hydro, NO_2-GB).
+    Bottom: mechanical power change of the selected hydro unit in each setup.
+    """
+    t = results_list[0]["time"]
+    f_n = results_list[0]["nominal_frequency"]
+    colors = ("tab:red", "tab:blue", "tab:orange")
+    styles = ("-", "-", "--")
+    last = results_list[-1]
+    k_gb = list(last["hvdc_names"]).index("NO_2-GB")
+
+    fig, (ax_f, ax_p, ax_u) = plt.subplots(3, 1, sharex=True, figsize=(8, 8.5),
+                                           gridspec_kw={"hspace": 0.12})
+
+    for res, label, color, ls in zip(results_list, labels, colors, styles):
+        ax_f.plot(t, res["coi_frequency"], color=color, ls=ls, lw=1.6, label=label)
+    ax_f.axhline(f_n, color="black", lw=0.8)
+    ax_f.axhline(f_n - 0.1, color="gray", ls="--", lw=1)
+    ax_f.text(t[-1], f_n - 0.1, " 49.9 Hz", va="center", ha="left", color="gray")
+    ax_f.set_ylabel("Frequency, COI (Hz)")
+    ax_f.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
+    ax_f.legend(loc="lower right", fontsize=8)
+
+    fcr_last = last["total_governor_response"] - last["afrr_to_generators"]
+    ax_p.plot(t, last["disturbance_mw"], color="gray", ls="--", lw=1, label="Lost import")
+    ax_p.plot(t, fcr_last, color="tab:blue", lw=1.6, label="FCR")
+    ax_p.plot(t, last["afrr_to_generators"], color="tab:orange", lw=1.6, label="aFRR, hydro")
+    ax_p.plot(t, last["hvdc_change"][:, k_gb], color="tab:green", lw=1.6, label="aFRR, NO_2-GB")
+    ax_p.axhline(0.0, color="gray", lw=0.8)
+    ax_p.set_ylabel("Power (MW)")
+    ax_p.legend(loc="center right", fontsize=8, title=labels[-1], title_fontsize=8)
+
+    for res, label, color, ls in zip(results_list, labels, colors, styles):
+        ax_u.plot(t, res["unit_pm_change"], color=color, ls=ls, lw=1.6, label=label)
+    ax_u.axhline(0.0, color="gray", lw=0.8)
+    ax_u.set_ylabel(f"{last['unit_name']} (MW)")
+    ax_u.set_xlabel("Time (s)")
+    ax_u.legend(loc="lower right", fontsize=8)
+
+    for ax in (ax_f, ax_p, ax_u):
+        ax.axvline(EVENT_TIME, color="black", ls=":", lw=1)
+        ax.set_xlim(0.0, t[-1])
+        ax.grid(True, alpha=0.4)
+    fig.align_ylabels((ax_f, ax_p, ax_u))
+    fig.subplots_adjust(left=0.12, right=0.90, top=0.97, bottom=0.07)
+    fig.savefig(filename, bbox_inches="tight")
+
+
+# =============================================================================
 # RUN SCRIPT
 # =============================================================================
 
 if __name__ == "__main__":
     if RUN_CASE_COMPARISON:
-        # (name, AGC on, HVDC share) for the two cases
+        # (name, AGC on, HVDC share) for each case
         if COMPARISON_CASES == "0-1":
             runs = [("Case 0", False, 0.0), ("Case 1", True, 0.0)]
         elif COMPARISON_CASES == "1-2":
             runs = [("Case 1", True, 0.0), ("Case 2", True, CASE2_HVDC_SHARE)]
+        elif COMPARISON_CASES == "outage":
+            DISTURBANCE = "hvdc_reduction"
+            runs = [("FCR", False, 0.0), ("aFRR", True, 0.0), ("aFRR+HVDC", True, CASE2_HVDC_SHARE)]
         else:
             raise ValueError(f"Unknown COMPARISON_CASES: {COMPARISON_CASES}")
 
@@ -796,18 +1011,24 @@ if __name__ == "__main__":
                 plot_results(res)
             all_results.append(res)
 
-        (name_a, _, _), (name_b, _, _) = runs
-        m_a, m_b = case_metrics(all_results[0]), case_metrics(all_results[1])
+        metrics = [case_metrics(r) for r in all_results]
         print("\nCase comparison")
         print("---------------")
-        print(f"{'':36s}{name_a:>10s}{name_b:>10s}")
-        for key in m_a:
-            print(f"{key:36s}{m_a[key]:>10s}{m_b[key]:>10s}")
+        print(f"{'':36s}" + "".join(f"{name:>11s}" for name, _, _ in runs))
+        for key in metrics[0]:
+            print(f"{key:36s}" + "".join(f"{m[key]:>11s}" for m in metrics))
 
         if COMPARISON_CASES == "0-1":
             plot_case_comparison(all_results[0], all_results[1])
-        else:
+        elif COMPARISON_CASES == "1-2":
             plot_case_comparison_12(all_results[0], all_results[1])
+        else:
+            print_outage_estimates(*all_results)
+            plot_outage_zoom(all_results[-1])
+            plot_outage_long(
+                all_results,
+                ["FCR only", "FCR + aFRR", f"FCR + aFRR, {CASE2_HVDC_SHARE:.0%} via HVDC"],
+            )
     else:
         results = run_simulation()
         if SHOW_RESERVE_OVERVIEW:
