@@ -14,7 +14,9 @@ net-load variation (time series) made by changing the wind-power set-points.
 The AGC model and its connections are in ../common/agc.py.
 """
 
+import pickle
 import sys
+import traceback
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -91,10 +93,17 @@ CASE2_HVDC_SHARE = 0.3          # Share of the aFRR sent via NO_2-GB in Case 2
 OUTAGE_ZOOM_S = 20.0            # Length of the zoomed outage figure (s)
 
 # One hydro unit whose power is shown in the outage figures. None = the
-# largest HYGOV unit in area HYDRO_PLOT_AREA (the candidates are printed so
-# that the choice can be checked), or give a generator name, e.g. "G5300-1".
+# largest HYGOV unit in HYDRO_PLOT_AREA, or give a generator name.
+# HYDRO_PLOT_AREA = None uses the area of the bus of HVDC_EVENT_LINK (NO2).
+# All HYGOV units are printed with area and rating so the choice can be checked.
 HYDRO_PLOT_UNIT = None
-HYDRO_PLOT_AREA = 12            # Area code of NO2 in the N45 bus data (check printout)
+HYDRO_PLOT_AREA = None
+
+# The results of each run are saved to RESULTS_FILE. With LOAD_SAVED_RESULTS
+# = True, the figures and tables are made from the saved file without new
+# simulations (e.g. to change HYDRO_PLOT_UNIT or the figure layout).
+RESULTS_FILE = "outage_results.pkl"
+LOAD_SAVED_RESULTS = False
 
 
 # =============================================================================
@@ -230,22 +239,26 @@ def run_simulation():
     vsc_s_n = np.asarray(vsc.par["S_n"], dtype=float)
     hvdc_idx = np.where(~np.char.startswith(vsc_names, "WG"))[0]
 
-    # Hydro unit shown in the outage figures (largest HYGOV unit in the area).
+    # HYGOV units, for the hydro unit shown in the outage figures.
     gen_names = np.asarray(gen.par["name"], dtype=str)
     gen_buses = np.asarray(gen.par["bus"], dtype=str)
-    if HYDRO_PLOT_UNIT is not None:
-        k_unit = gen_index[HYDRO_PLOT_UNIT]
-    else:
-        candidates = [k for k in hygov_indices if gen_area[k] == HYDRO_PLOT_AREA]
-        if not candidates:
-            print(f"No HYGOV unit in area {HYDRO_PLOT_AREA}; using the largest HYGOV unit.")
-            candidates = list(hygov_indices)
-        k_unit = int(max(candidates, key=lambda k: rating_mva[k]))
-        print(f"HYGOV units in area {HYDRO_PLOT_AREA}:",
-              ", ".join(f"{gen_names[k]} (bus {gen_buses[k]}, {rating_mva[k]:.0f} MVA)"
-                        for k in candidates))
-    print(f"Hydro unit in the outage figures: {gen_names[k_unit]} "
-          f"(bus {gen_buses[k_unit]}, area {gen_area[k_unit]}, {rating_mva[k_unit]:.0f} MVA)")
+    try:
+        link_k = int(np.where(vsc_names == HVDC_EVENT_LINK)[0][0])
+        link_area = int(bus_area[str(np.asarray(vsc.par["bus"], dtype=str)[link_k])])
+    except Exception:
+        link_area = None
+    print(f"\nArea of the bus of {HVDC_EVENT_LINK}: {link_area}")
+    print("HYGOV units (name, bus, area, rating):")
+    for k in sorted(hygov_indices, key=lambda k: (gen_area[k], -rating_mva[k])):
+        print(f"  {gen_names[k]:>12s}  bus {gen_buses[k]:>8s}  area {gen_area[k]:>3d}  {rating_mva[k]:7.0f} MVA")
+
+    # Electrical power of the generators from TOPS, if the model provides it.
+    try:
+        np.asarray(gen.p_e(ps.x0, v_initial), dtype=float)
+        has_p_e = True
+    except Exception:
+        has_p_e = False
+        print("gen.p_e not available: unit electrical power from the swing equation.")
 
     # =========================================================================
     # DISTURBANCE
@@ -315,9 +328,11 @@ def run_simulation():
         # Detailed plot: all loads and all VSC units (wind and HVDC), MW.
         load_values.append(np.asarray(load.p(x, v), dtype=float) * system_base_mva)
         vsc_values.append(np.asarray(vsc.p_e(x, v), dtype=float) * vsc_s_n)
+        if has_p_e:
+            pe_values.append(np.asarray(gen.p_e(x, v), dtype=float)[hygov_indices].copy())
 
     time_values, speed_values, governor_values, hvdc_values, agc_values = [], [], [], [], []
-    load_values, vsc_values = [], []
+    load_values, vsc_values, pe_values = [], [], []
     store(ps.x0, v_initial)
 
     # =========================================================================
@@ -407,16 +422,22 @@ def run_simulation():
     vsc_power_mw = np.asarray(vsc_values)
     aggregate_vsc_change = np.sum(vsc_power_mw - vsc_power_mw[0], axis=1)
 
-    # Selected hydro unit: mechanical power change (governor response) and
-    # electrical power change. The electrical power follows from the swing
-    # equation in torque form, P_e = P_m/(1 + dw) - 2H d(dw)/dt (pu on rating),
-    # and includes the inertial response and the electromechanical swings.
-    h_unit = float(np.asarray(gen.par["H"], dtype=float)[k_unit])
-    dw_unit = speed[:, k_unit]
-    p_e_unit = governor_p_m[:, k_unit] / (1.0 + dw_unit) - 2.0 * h_unit * np.gradient(dw_unit, t)
-    unit_pm_change = (governor_p_m[:, k_unit] - governor_p_m[0, k_unit]) * mechanical_base_mw[k_unit]
-    unit_pe_change = (p_e_unit - p_e_unit[0]) * mechanical_base_mw[k_unit]
-    unit_frequency = nominal_frequency * (1.0 + dw_unit)
+    # Mechanical and electrical power change of every HYGOV unit (MW), saved
+    # so that the unit in the outage figures can be chosen afterwards.
+    # Electrical power: from TOPS (scaled so that P_e = P_m before the event),
+    # otherwise from the swing equation P_e = P_m/(1 + dw) - 2H d(dw)/dt.
+    dw_hy = speed[:, hygov_indices]
+    pm_hy = governor_p_m[:, hygov_indices]
+    if has_p_e and len(pe_values) == len(t):
+        pe_hy = np.asarray(pe_values)
+        scale = np.where(np.abs(pe_hy[0]) > 1e-6, pm_hy[0] / np.where(pe_hy[0] == 0, 1, pe_hy[0]), 1.0)
+        pe_hy = pe_hy * scale
+    else:
+        h_hy = np.asarray(gen.par["H"], dtype=float)[hygov_indices]
+        pe_hy = pm_hy / (1.0 + dw_hy) - 2.0 * h_hy * np.gradient(dw_hy, t, axis=0)
+    base_hy = mechanical_base_mw[hygov_indices]
+    hygov_pm_change = ((pm_hy - pm_hy[0]) * base_hy).astype(np.float32)
+    hygov_pe_change = ((pe_hy - pe_hy[0]) * base_hy).astype(np.float32)
 
     # Limits: largest hydro mechanical power (pu) and largest converter power (pu)
     print(f"Largest HYGOV mechanical power: {np.max(governor_p_m[:, hygov_indices]):.3f} pu")
@@ -504,11 +525,14 @@ def run_simulation():
         "hvdc_names": vsc_names[hvdc_idx],
         "agc_enabled": AGC_ENABLED,
         "hvdc_share": HVDC_SHARE,
-        # Outage figures: selected hydro unit
-        "unit_name": str(gen_names[k_unit]),
-        "unit_pm_change": unit_pm_change,
-        "unit_pe_change": unit_pe_change,
-        "unit_frequency": unit_frequency,
+        # Outage figures: all HYGOV units (the unit is chosen in select_unit)
+        "link_area": link_area,
+        "hygov_names": gen_names[hygov_indices],
+        "hygov_area": gen_area[hygov_indices],
+        "hygov_rating": rating_mva[hygov_indices],
+        "hygov_speed": dw_hy.astype(np.float32),
+        "hygov_pm_change": hygov_pm_change,
+        "hygov_pe_change": hygov_pe_change,
     }
 
 
@@ -825,6 +849,31 @@ def plot_case_comparison_12(results_1, results_2):
 # OUTAGE OF THE HVDC IMPORT (DIMENSIONING INCIDENT)
 # =============================================================================
 
+def select_unit(results):
+    """Add the hydro unit for the outage figures to the results:
+    HYDRO_PLOT_UNIT, or the largest HYGOV unit in HYDRO_PLOT_AREA
+    (None = the area of the bus of HVDC_EVENT_LINK)."""
+    names = list(results["hygov_names"])
+    if HYDRO_PLOT_UNIT is not None:
+        k = names.index(HYDRO_PLOT_UNIT)
+    else:
+        area = HYDRO_PLOT_AREA if HYDRO_PLOT_AREA is not None else results.get("link_area")
+        if area is None:
+            area = 12           # NO2 in the N45 bus data (Norway is 11-15)
+        cand = [i for i in range(len(names)) if results["hygov_area"][i] == area]
+        if not cand:
+            print(f"No HYGOV unit in area {area}; using the largest HYGOV unit.")
+            cand = list(range(len(names)))
+        k = max(cand, key=lambda i: results["hygov_rating"][i])
+    results["unit_name"] = str(names[k])
+    results["unit_pm_change"] = np.asarray(results["hygov_pm_change"][:, k], dtype=float)
+    results["unit_pe_change"] = np.asarray(results["hygov_pe_change"][:, k], dtype=float)
+    results["unit_frequency"] = results["nominal_frequency"] * (
+        1.0 + np.asarray(results["hygov_speed"][:, k], dtype=float))
+    print(f"Hydro unit in the outage figures: {names[k]} "
+          f"(area {results['hygov_area'][k]}, {results['hygov_rating'][k]:.0f} MVA)")
+
+
 def time_to_fraction(t, y, fraction=1.0 - np.exp(-1.0)):
     """Time after EVENT_TIME when y first reaches `fraction` of its final value
     (mean of the final window). With the default 63 %, this is the time
@@ -862,21 +911,37 @@ def oscillation_estimate(t, y, t_start, t_stop):
     return f_osc, zeta
 
 
+def decay_after_peak(t, y):
+    """Time of the peak of y after EVENT_TIME, and the time from the peak until
+    the overshoot (y - final value) has fallen to 1/e of its value at the peak."""
+    final = np.mean(y[t >= t[-1] - FINAL_AVERAGING_WINDOW_S])
+    after = np.where(t >= EVENT_TIME)[0]
+    k_pk = after[np.argmax(y[after])]
+    amp = y[k_pk] - final
+    below = np.where((np.arange(len(t)) > k_pk) & (y - final <= amp / np.e))[0]
+    tau = float(t[below[0]] - t[k_pk]) if len(below) else float("nan")
+    return float(t[k_pk] - EVENT_TIME), tau
+
+
 def print_outage_estimates(results_fcr, results_afrr, results_hvdc):
     """Time constants and oscillation read from the time series, to compare
     with the modal analysis (FCR mode 32 s, AGC mode 100 s / 111 s,
     least damped electromechanical mode 0.80 Hz, 8 %)."""
     t = results_fcr["time"]
     fcr_only = results_fcr["total_governor_response"]
+    t_pk, tau_pk = decay_after_peak(t, fcr_only)
     print("\nEstimates from the time series (compare with the modal analysis)")
     print("-----------------------------------------------------------------")
-    print(f"  FCR only: 63 % of final governor response after {time_to_fraction(t, fcr_only):.0f} s")
+    print(f"  FCR only: 63 % of final governor response after {time_to_fraction(t, fcr_only):.0f} s (rise time)")
+    print(f"  FCR only: governor response peaks after {t_pk:.0f} s; overshoot falls to 1/e "
+          f"in {tau_pk:.0f} s after the peak")
     print(f"  FCR + aFRR: 63 % of final aFRR after {time_to_fraction(t, results_afrr['agc_command']):.0f} s")
     print(f"  FCR + aFRR via HVDC: 63 % of final aFRR after {time_to_fraction(t, results_hvdc['agc_command']):.0f} s")
-    for region in ("Norway", "Sweden", "Finland"):
-        dev = results_afrr["regional_frequency"][region] - results_afrr["coi_frequency"]
-        f_osc, zeta = oscillation_estimate(t, dev, EVENT_TIME + 0.5, EVENT_TIME + OUTAGE_ZOOM_S)
-        print(f"  {region} - COI frequency: oscillation {f_osc:.2f} Hz, damping about {100 * zeta:.0f} %")
+    reg = results_afrr["regional_frequency"]
+    pairs = [("Norway", "Finland"), ("Norway", "Sweden"), ("Sweden", "Finland")]
+    for a, b in pairs:
+        f_osc, zeta = oscillation_estimate(t, reg[a] - reg[b], EVENT_TIME + 0.5, EVENT_TIME + OUTAGE_ZOOM_S)
+        print(f"  {a} - {b} frequency: oscillation {f_osc:.2f} Hz, damping about {100 * zeta:.0f} %")
     dev = results_afrr["unit_frequency"] - results_afrr["coi_frequency"]
     f_osc, zeta = oscillation_estimate(t, dev, EVENT_TIME + 0.5, EVENT_TIME + OUTAGE_ZOOM_S)
     print(f"  {results_afrr['unit_name']} - COI frequency: oscillation {f_osc:.2f} Hz, "
@@ -960,7 +1025,8 @@ def plot_outage_long(results_list, labels, filename="outage_600s.pdf"):
     ax_p.plot(t, last["hvdc_change"][:, k_gb], color="tab:green", lw=1.6, label="aFRR, NO_2-GB")
     ax_p.axhline(0.0, color="gray", lw=0.8)
     ax_p.set_ylabel("Power (MW)")
-    ax_p.legend(loc="center right", fontsize=8, title=labels[-1], title_fontsize=8)
+    ax_p.legend(loc="upper center", bbox_to_anchor=(0.6, 0.93), ncol=2, fontsize=8,
+                title=labels[-1], title_fontsize=8)
 
     for res, label, color, ls in zip(results_list, labels, colors, styles):
         ax_u.plot(t, res["unit_pm_change"], color=color, ls=ls, lw=1.6, label=label)
@@ -995,40 +1061,70 @@ if __name__ == "__main__":
         else:
             raise ValueError(f"Unknown COMPARISON_CASES: {COMPARISON_CASES}")
 
-        all_results = []
-        for name, agc_on, share in runs:
-            print(f"\n=== {name} ===")
-            AGC_ENABLED = agc_on
-            HVDC_SHARE = share
-            AGC_TEXT = (
-                f"T_i = {T_I:.0f} s, HVDC share = {HVDC_SHARE:.0%}" if AGC_ENABLED
-                else "AGC off (FCR only)"
-            )
-            res = run_simulation()
-            if SHOW_RESERVE_OVERVIEW:
-                plot_reserve_overview(res)
-            if SHOW_DETAILED_PLOT:
-                plot_results(res)
-            all_results.append(res)
+        if LOAD_SAVED_RESULTS:
+            with open(RESULTS_FILE, "rb") as fh:
+                saved = pickle.load(fh)
+            all_results = saved["results"]
+            runs = saved["runs"]
+            DISTURBANCE = saved["disturbance"]
+            print(f"Loaded {len(all_results)} runs from {RESULTS_FILE}")
+        else:
+            all_results = []
+            for name, agc_on, share in runs:
+                print(f"\n=== {name} ===")
+                AGC_ENABLED = agc_on
+                HVDC_SHARE = share
+                AGC_TEXT = (
+                    f"T_i = {T_I:.0f} s, HVDC share = {HVDC_SHARE:.0%}" if AGC_ENABLED
+                    else "AGC off (FCR only)"
+                )
+                res = run_simulation()
+                all_results.append(res)
+                # Save after every run, so that nothing is lost if a later step fails
+                try:
+                    with open(RESULTS_FILE, "wb") as fh:
+                        pickle.dump({"results": all_results, "runs": runs[:len(all_results)],
+                                     "disturbance": DISTURBANCE}, fh)
+                    print(f"Results saved to {RESULTS_FILE}")
+                except Exception:
+                    traceback.print_exc()
+                for show, plot in ((SHOW_RESERVE_OVERVIEW, plot_reserve_overview),
+                                   (SHOW_DETAILED_PLOT, plot_results)):
+                    if show:
+                        try:
+                            plot(res)
+                        except Exception:
+                            traceback.print_exc()
 
-        metrics = [case_metrics(r) for r in all_results]
-        print("\nCase comparison")
-        print("---------------")
-        print(f"{'':36s}" + "".join(f"{name:>11s}" for name, _, _ in runs))
-        for key in metrics[0]:
-            print(f"{key:36s}" + "".join(f"{m[key]:>11s}" for m in metrics))
+        def safe(step, *args, **kwargs):
+            """Run one post-processing step; print the error and go on if it fails."""
+            try:
+                step(*args, **kwargs)
+            except Exception:
+                print(f"\n*** {step.__name__} failed (results are saved in {RESULTS_FILE}):")
+                traceback.print_exc()
+
+        def print_comparison_table():
+            metrics = [case_metrics(r) for r in all_results]
+            print("\nCase comparison")
+            print("---------------")
+            print(f"{'':36s}" + "".join(f"{name:>11s}" for name, _, _ in runs))
+            for key in metrics[0]:
+                print(f"{key:36s}" + "".join(f"{m[key]:>11s}" for m in metrics))
+
+        safe(print_comparison_table)
 
         if COMPARISON_CASES == "0-1":
-            plot_case_comparison(all_results[0], all_results[1])
+            safe(plot_case_comparison, all_results[0], all_results[1])
         elif COMPARISON_CASES == "1-2":
-            plot_case_comparison_12(all_results[0], all_results[1])
+            safe(plot_case_comparison_12, all_results[0], all_results[1])
         else:
-            print_outage_estimates(*all_results)
-            plot_outage_zoom(all_results[-1])
-            plot_outage_long(
-                all_results,
-                ["FCR only", "FCR + aFRR", f"FCR + aFRR, {CASE2_HVDC_SHARE:.0%} via HVDC"],
-            )
+            for r in all_results:
+                safe(select_unit, r)
+            safe(print_outage_estimates, *all_results)
+            safe(plot_outage_zoom, all_results[-1])
+            safe(plot_outage_long, all_results,
+                 ["FCR only", "FCR + aFRR", f"FCR + aFRR, {CASE2_HVDC_SHARE:.0%} via HVDC"])
     else:
         results = run_simulation()
         if SHOW_RESERVE_OVERVIEW:
